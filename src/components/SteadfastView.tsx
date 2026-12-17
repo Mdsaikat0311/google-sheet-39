@@ -892,6 +892,22 @@ export const SteadfastView: React.FC<SteadfastViewProps> = ({
     resolveOrderCourier,
   ]);
 
+  // Detect duplicate phone numbers within the active courier tab list
+  const duplicatePhoneKeys = useMemo(() => {
+    const counts = new Map<string, number>();
+    filteredList.forEach(({ order }) => {
+      const pk = normalizePhoneKey(order.customerPhone);
+      if (pk.length >= 6) {
+        counts.set(pk, (counts.get(pk) || 0) + 1);
+      }
+    });
+    const dupes = new Set<string>();
+    counts.forEach((cnt, pk) => {
+      if (cnt > 1) dupes.add(pk);
+    });
+    return dupes;
+  }, [filteredList]);
+
   const activeFilterInvoice = useMemo(() => {
     if (selectedProductFilter === 'ALL' || selectedProductFilter === 'NO_SELLECT') return '';
     const found = activeGroups.find(
@@ -1409,14 +1425,19 @@ export const SteadfastView: React.FC<SteadfastViewProps> = ({
                 ? 'bg-rose-950/80 text-rose-300 border-rose-700/60'
                 : 'bg-indigo-950/80 text-indigo-300 border-indigo-700/60';
 
+            const phoneKey = normalizePhoneKey(order.customerPhone);
+            const isDuplicatePhone = phoneKey.length >= 6 && duplicatePhoneKeys.has(phoneKey);
+
             return (
               <div
                 key={`${orderKey}-${index}`}
                 onClick={() => onSelectOrder(order)}
-                className={`bg-[#141419] hover:bg-[#181822] active:bg-[#1c1c28] border rounded-xl p-3 sm:px-4 sm:py-3 shadow-xs transition-all cursor-pointer select-none group relative ${
+                className={`border rounded-xl p-3 sm:px-4 sm:py-3 shadow-xs transition-all cursor-pointer select-none group relative ${
                   !isTodayTab && isSelected
                     ? 'border-purple-500/70 bg-[#171725]'
-                    : 'border-[#232430] hover:border-[#383a4c]'
+                    : isDuplicatePhone
+                    ? 'order-card-duplicate'
+                    : 'bg-[#141419] hover:bg-[#181822] active:bg-[#1c1c28] border-[#232430] hover:border-[#383a4c]'
                 }`}
               >
                 {isTodayTab ? (

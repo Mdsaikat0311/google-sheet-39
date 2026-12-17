@@ -653,6 +653,22 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     });
   }, [orders, selectedProductFilter, searchQuery, activeFilter, activeGroups]);
 
+  // Detect duplicate phone numbers within the active tab's visible orders
+  const duplicatePhoneKeys = useMemo(() => {
+    const counts = new Map<string, number>();
+    filteredOrders.forEach((o) => {
+      const pk = normalizePhoneKey(o.customerPhone);
+      if (pk.length >= 6) {
+        counts.set(pk, (counts.get(pk) || 0) + 1);
+      }
+    });
+    const dupes = new Set<string>();
+    counts.forEach((cnt, pk) => {
+      if (cnt > 1) dupes.add(pk);
+    });
+    return dupes;
+  }, [filteredOrders]);
+
   // Column I (Source) options
   const availableSources = useMemo(() => {
     return sheetSources && sheetSources.length > 0 ? sheetSources : getStoredSheetSources();
@@ -963,12 +979,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   const orderKey = getOrderKey(order, index);
                   const statusStyle = getStatusBadgeStyle(order.status);
                   const displayAmount = order.total || order.amount || 599;
+                  const phoneKey = normalizePhoneKey(order.customerPhone);
+                  const isDuplicatePhone = phoneKey.length >= 6 && duplicatePhoneKeys.has(phoneKey);
 
                   return (
                     <div
                       key={orderKey}
                       onClick={() => onSelectOrder(order)}
-                      className={`bg-[#141419] hover:bg-[#181822] active:bg-[#1c1c28] border border-[#232430] hover:border-[#383a4c] rounded-xl p-3 sm:px-4 sm:py-3 shadow-xs transition-all cursor-pointer select-none relative ${
+                      className={`border rounded-xl p-3 sm:px-4 sm:py-3 shadow-xs transition-all cursor-pointer select-none relative ${
+                        isDuplicatePhone
+                          ? 'order-card-duplicate'
+                          : 'bg-[#141419] hover:bg-[#181822] active:bg-[#1c1c28] border-[#232430] hover:border-[#383a4c]'
+                      } ${
                         activeDropdown?.orderKey === orderKey ? 'z-30' : 'z-0'
                       }`}
                     >
