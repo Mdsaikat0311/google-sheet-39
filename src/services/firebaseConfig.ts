@@ -10,8 +10,13 @@ export interface AppFirebaseConfig {
 }
 
 export const getFirebaseConfig = (): AppFirebaseConfig => {
+  const envApiKey =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY
+      ? String(import.meta.env.VITE_FIREBASE_API_KEY).trim()
+      : '';
+
   return {
-    apiKey: 'AIzaSyDgkzc_tGIgkzx9OW-i99l-e_IcLB4ukU8',
+    apiKey: envApiKey || 'AIzaSyDgkzc_tGIgkzx9OW-i99l-e_IcLB4ukU8',
     authDomain: 'business-app-abd39.firebaseapp.com',
     projectId: 'business-app-abd39',
     storageBucket: 'business-app-abd39.firebasestorage.app',

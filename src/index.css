@@ -867,3 +867,28 @@ html.theme-light .order-card-duplicate:active {
   background-color: #f6ead1 !important;
 }
 
+/* Ready to Delivery & Today Entry tab-scoped duplicate order cards: subtle, clearly visible tint */
+.courier-tab-duplicate-card {
+  background-color: #241d15;
+  border-color: #6b4f2a;
+}
+.courier-tab-duplicate-card:hover {
+  background-color: #2c2319;
+  border-color: #856234;
+}
+.courier-tab-duplicate-card:active {
+  background-color: #33291d;
+}
+
+html.theme-light .courier-tab-duplicate-card {
+  background-color: #fef3c7 !important;
+  border-color: #e5b84b !important;
+}
+html.theme-light .courier-tab-duplicate-card:hover {
+  background-color: #fde68a !important;
+  border-color: #d97706 !important;
+}
+html.theme-light .courier-tab-duplicate-card:active {
+  background-color: #fcd34d !important;
+}
+

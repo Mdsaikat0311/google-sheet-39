@@ -892,21 +892,40 @@ export const SteadfastView: React.FC<SteadfastViewProps> = ({
     resolveOrderCourier,
   ]);
 
-  // Detect duplicate phone numbers within the active courier tab list
-  const duplicatePhoneKeys = useMemo(() => {
+  // Detect duplicate orders strictly within the active tab's own list (Ready to Delivery OR Today Entry)
+  const getDuplicateIdentityKey = (o: Order): string => {
+    const pk = normalizePhoneKey(o.customerPhone);
+    if (pk.length >= 6) return `phone:${pk}`;
+    const rawName = String(o.customerName || '')
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+    if (
+      rawName.length >= 2 &&
+      rawName !== 'গ্রাহকের নাম নেই' &&
+      rawName !== 'নামবিহীন' &&
+      rawName !== 'customer'
+    ) {
+      return `name:${rawName}`;
+    }
+    return '';
+  };
+
+  const duplicateOrderKeys = useMemo(() => {
     const counts = new Map<string, number>();
-    filteredList.forEach(({ order }) => {
-      const pk = normalizePhoneKey(order.customerPhone);
-      if (pk.length >= 6) {
-        counts.set(pk, (counts.get(pk) || 0) + 1);
+    baseList.forEach(({ order }) => {
+      const key = getDuplicateIdentityKey(order);
+      if (key) {
+        counts.set(key, (counts.get(key) || 0) + 1);
       }
     });
     const dupes = new Set<string>();
-    counts.forEach((cnt, pk) => {
-      if (cnt > 1) dupes.add(pk);
+    counts.forEach((cnt, key) => {
+      if (cnt > 1) dupes.add(key);
     });
     return dupes;
-  }, [filteredList]);
+  }, [baseList]);
 
   const activeFilterInvoice = useMemo(() => {
     if (selectedProductFilter === 'ALL' || selectedProductFilter === 'NO_SELLECT') return '';
@@ -1425,8 +1444,8 @@ export const SteadfastView: React.FC<SteadfastViewProps> = ({
                 ? 'bg-rose-950/80 text-rose-300 border-rose-700/60'
                 : 'bg-indigo-950/80 text-indigo-300 border-indigo-700/60';
 
-            const phoneKey = normalizePhoneKey(order.customerPhone);
-            const isDuplicatePhone = phoneKey.length >= 6 && duplicatePhoneKeys.has(phoneKey);
+            const dupKey = getDuplicateIdentityKey(order);
+            const isDuplicateInTab = Boolean(dupKey && duplicateOrderKeys.has(dupKey));
 
             return (
               <div
@@ -1434,9 +1453,9 @@ export const SteadfastView: React.FC<SteadfastViewProps> = ({
                 onClick={() => onSelectOrder(order)}
                 className={`border rounded-xl p-3 sm:px-4 sm:py-3 shadow-xs transition-all cursor-pointer select-none group relative ${
                   !isTodayTab && isSelected
-                    ? 'border-purple-500/70 bg-[#171725]'
-                    : isDuplicatePhone
-                    ? 'order-card-duplicate'
+                    ? `border-purple-500/70 bg-[#171725]${isDuplicateInTab ? ' ring-1 ring-amber-400/50' : ''}`
+                    : isDuplicateInTab
+                    ? 'courier-tab-duplicate-card'
                     : 'bg-[#141419] hover:bg-[#181822] active:bg-[#1c1c28] border-[#232430] hover:border-[#383a4c]'
                 }`}
               >

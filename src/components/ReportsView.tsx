@@ -2020,13 +2020,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               {/* Card Top: Total Orders & Date Badge */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[#1c2233]">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-pink-500/15 border border-pink-500/30 flex items-center justify-center text-pink-400">
+                  <div className="w-8 h-8 rounded-lg bg-pink-500/15 border border-pink-500/30 flex items-center justify-center text-pink-400 shrink-0">
                     <ShoppingBag className="w-4 h-4" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="text-xs sm:text-sm font-bold text-white tracking-tight flex items-center gap-2">
                       <span>মোট অর্ডার ও প্রোডাক্ট ভিত্তিক অর্ডার সামারি</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-mono">
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-pink-500/10 text-pink-300 border border-pink-500/20 font-mono">
                         Live Orders Sync
                       </span>
                     </h3>
@@ -2054,7 +2054,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   কোনো প্রোডাক্টের অর্ডার ডাটা পাওয়া যায়নি।
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
                   {productOrderDistribution.breakdown.map((item) => (
                     <div
                       key={item.id}
@@ -2062,7 +2062,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         setSelectedDetailSourceTab('ALL');
                         setSelectedDetailProductId(item.id);
                       }}
-                      className="bg-[#141824] hover:bg-[#181d2c] border border-[#20283c] hover:border-pink-500/40 rounded-xl p-2.5 sm:p-3 transition-all cursor-pointer group shadow-sm flex flex-col justify-between space-y-2"
+                      className="bg-[#141824] hover:bg-[#181d2c] border border-[#20283c] hover:border-pink-500/40 rounded-xl p-3 transition-all cursor-pointer group shadow-sm space-y-2.5"
                       title="বিস্তারিত সোর্স ডাটা দেখতে ক্লিক করুন"
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -2084,25 +2084,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         </span>
                       </div>
 
-                      {/* Compact Lead / Confirm / Delivery Strip */}
-                      <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
-                        <div className="bg-[#0e121c] border border-[#1d2538] rounded-md px-1.5 py-0.5 flex items-center justify-between">
-                          <span className="text-gray-400">লিড:</span>
-                          <span className="text-blue-400 font-bold">{item.lead}</span>
-                        </div>
-                        <div className="bg-[#0e121c] border border-[#1d2538] rounded-md px-1.5 py-0.5 flex items-center justify-between">
-                          <span className="text-gray-400">কনফার্ম:</span>
-                          <span className="text-pink-400 font-bold">{item.confirm}</span>
-                        </div>
-                        <div className="bg-[#0e121c] border border-[#1d2538] rounded-md px-1.5 py-0.5 flex items-center justify-between">
-                          <span className="text-gray-400">ডেলি:</span>
-                          <span className="text-emerald-400 font-bold">{item.delivery}</span>
-                        </div>
-                      </div>
-
                       {/* Orders Count and Progress Bar */}
                       <div>
-                        <div className="flex items-center justify-between text-[11px] font-mono text-gray-400 mb-1">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-gray-400 mb-1.5">
                           <span className="text-gray-400 text-[10px]">অর্ডার সংখ্যা:</span>
                           <span className="font-bold text-white text-xs">
                             {item.orderCount} টি ({item.percentage})
