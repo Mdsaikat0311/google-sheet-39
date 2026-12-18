@@ -401,9 +401,17 @@ export const mergeWebsiteLists = (
     if (urlLower && seenUrl.has(urlLower)) return;
     if (s.id && seenId.has(s.id) && !urlLower) return;
     if (urlLower) seenUrl.add(urlLower);
-    if (s.id) seenId.add(s.id);
+
+    let assignedId = String(s.id || `site-${list.length + 1}`).trim() || `site-${list.length + 1}`;
+    if (seenId.has(assignedId)) {
+      let suffix = list.length + 1;
+      while (seenId.has(`site-${suffix}`)) suffix++;
+      assignedId = `site-${suffix}`;
+    }
+    seenId.add(assignedId);
+
     list.push({
-      id: String(s.id || `site-${list.length + 1}`),
+      id: assignedId,
       name,
       url,
       key,

@@ -635,9 +635,15 @@ export const fetchPublicSheetProducts = async (
 export const getSheetOrders = async (
   _spreadsheetId: string,
   _accessToken?: string | null,
-  _preferredTab?: string
-): Promise<{ orders: Order[]; tabName: string }> => {
-  if (isPluginMode()) return pluginGetOrders();
+  _preferredTab?: string,
+  forceRefresh: boolean = false
+): Promise<{
+  orders: Order[];
+  tabName: string;
+  siteStatuses?: Array<{ siteId: string; name: string; url: string; ok: boolean; orderCount: number; error?: string }>;
+  siteErrors?: Array<{ siteId: string; name: string; url: string; error: string }>;
+}> => {
+  if (isPluginMode()) return pluginGetOrders(forceRefresh);
   // Google Sheet is kept ONLY as a backup connection — never read orders from Google Sheets into the app
   return { orders: [], tabName: 'Local' };
 };

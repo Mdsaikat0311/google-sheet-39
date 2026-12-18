@@ -512,6 +512,12 @@ export default function App() {
   const recentUpdatesRef = useRef<Map<string, { time: number; data: Partial<Order> }>>(new Map());
   const recentlyDeletedKeysRef = useRef<Map<string, number>>(new Map());
   const isSyncingInProgressRef = useRef<boolean>(false);
+  const pendingManualSyncRef = useRef<{
+    targetSpreadsheetId: string;
+    targetToken: string | null;
+    targetTab: string;
+    silent: boolean;
+  } | null>(null);
   const isRefreshingSheet3Ref = useRef<boolean>(false);
   const isRefreshingSheet4Ref = useRef<boolean>(false);
 
@@ -900,7 +906,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [spreadsheetId, accessToken, orderSheetTab]);
+  }, [spreadsheetId, accessToken, orderSheetTab, pluginSitesTick]);
 
   // 1. Subscribe to Firebase Auth Readiness Gate (Email/Password + Google)
   useEffect(() => {
@@ -1431,7 +1437,12 @@ export default function App() {
     targetTab: string = orderSheetTab,
     silent: boolean = false
   ) => {
-    if (isSyncingInProgressRef.current) return;
+    if (isSyncingInProgressRef.current) {
+      if (!silent) {
+        pendingManualSyncRef.current = { targetSpreadsheetId, targetToken, targetTab, silent };
+      }
+      return;
+    }
     isSyncingInProgressRef.current = true;
     if (!silent) setIsSyncing(true);
     try {
@@ -1450,7 +1461,7 @@ export default function App() {
       }
 
       const [ordersSettled, courierSettled] = await Promise.allSettled([
-        getSheetOrders(cleanId, targetToken || undefined, targetTab),
+        getSheetOrders(cleanId, targetToken || undefined, targetTab, !silent),
         pluginGetCourierOrders(),
       ]);
 
@@ -1462,6 +1473,7 @@ export default function App() {
       }
 
       const sheetResult = ordersSettled.value;
+      const siteErrors = sheetResult.siteErrors || [];
       const visibleRemoteOrders = (sheetResult.orders || []).filter((o) => !isRecentlyDeletedOrder(o));
 
       const filteredCourierResult: CourierTabResult | null = courierResult
@@ -1551,6 +1563,13 @@ export default function App() {
             }
             return applyOrderProductOverride(merged, customProductGroups);
           });
+
+          const remoteKeySet = new Set(finalMergedOrders.map((o) => getOrderCompositeKey(o)));
+          prevOrders.forEach((po) => {
+            if (po.isLocalOrder && !remoteKeySet.has(getOrderCompositeKey(po)) && !isRecentlyDeletedOrder(po)) {
+              finalMergedOrders.push(applyOrderProductOverride(po, customProductGroups));
+            }
+          });
           return finalMergedOrders;
         });
 
@@ -1564,12 +1583,20 @@ export default function App() {
         }
 
         if (!silent) {
-          showToast(
-            visibleRemoteOrders.length > 0
-              ? `✅ WooCommerce প্লাগইন ও Steadfast থেকে ${visibleRemoteOrders.length} টি অর্ডার সিঙ্ক হয়েছে!`
-              : 'WooCommerce প্লাগইন থেকে কোনো অর্ডার পাওয়া যায়নি।',
-            visibleRemoteOrders.length > 0 ? 'success' : 'error'
-          );
+          if (siteErrors.length > 0) {
+            const firstErrInfo = siteErrors[0];
+            showToast(
+              `⚠️ ${firstErrInfo.name}: ${firstErrInfo.error}${visibleRemoteOrders.length > 0 ? ` (অন্য সাইট থেকে ${visibleRemoteOrders.length} টি অর্ডার এসেছে)` : ''}`,
+              'error'
+            );
+          } else {
+            showToast(
+              visibleRemoteOrders.length > 0
+                ? `✅ WooCommerce প্লাগইন ও Steadfast থেকে ${visibleRemoteOrders.length} টি অর্ডার সিঙ্ক হয়েছে!`
+                : 'WooCommerce প্লাগইন থেকে কোনো অর্ডার পাওয়া যায়নি।',
+              visibleRemoteOrders.length > 0 ? 'success' : 'error'
+            );
+          }
         }
       } else {
         if (filteredCourierResult) setPluginCourierTab(filteredCourierResult);
@@ -1598,6 +1625,18 @@ export default function App() {
     } finally {
       if (!silent) setIsSyncing(false);
       isSyncingInProgressRef.current = false;
+      const queued = pendingManualSyncRef.current;
+      if (queued) {
+        pendingManualSyncRef.current = null;
+        window.setTimeout(() => {
+          syncWithSheet(
+            queued.targetSpreadsheetId,
+            queued.targetToken,
+            queued.targetTab,
+            queued.silent
+          );
+        }, 50);
+      }
     }
   };
 

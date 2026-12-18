@@ -36,7 +36,6 @@ import {
 import {
   CustomProductGroup,
   getCustomProductGroups,
-  getOrderCourierInvoice,
   getOrderProductOverride,
   setOrderProductOverride,
   clearOrderProductOverride,
@@ -1100,10 +1099,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                 title={`যুক্ত প্রোডাক্ট: ${resolvedGroup.name}${resolvedGroup.invoice ? ` (Invoice: ${resolvedGroup.invoice})` : ''}`}
                               >
                                 {rawProduct || resolvedGroup.name}
-                                {(() => {
-                                  const inv = getOrderCourierInvoice(order, activeGroups);
-                                  return inv ? <span className="text-pink-400 font-bold"> ({inv})</span> : null;
-                                })()}
                               </span>
                             );
                           })()}

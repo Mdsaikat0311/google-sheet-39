@@ -23,8 +23,13 @@ import {
 import { User } from 'firebase/auth';
 import {
   PluginSiteConfig,
+  SiteSyncStatus,
+  PLUGIN_SITE_STATUS_EVENT,
   getPluginSites,
   savePluginSites,
+  pluginTestSite,
+  getLastSiteSyncStatuses,
+  normalizeSiteUrl,
 } from '../services/plugin';
 
 interface SheetSettingsModalProps {
@@ -71,6 +76,10 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
   const [sites, setSites] = useState<PluginSiteConfig[]>(() => getPluginSites());
   const [editingSiteIds, setEditingSiteIds] = useState<Record<string, boolean>>({});
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
+  const [siteStatuses, setSiteStatuses] = useState<Record<string, SiteSyncStatus>>(() =>
+    getLastSiteSyncStatuses()
+  );
+  const [testingSiteIds, setTestingSiteIds] = useState<Record<string, boolean>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isEditingAppName, setIsEditingAppName] = useState(false);
@@ -98,11 +107,25 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
   };
 
   useEffect(() => {
+    const onStatus = (e: Event) => {
+      const detail = (e as CustomEvent<Record<string, SiteSyncStatus>>)?.detail;
+      if (detail && typeof detail === 'object') {
+        setSiteStatuses(detail);
+      } else {
+        setSiteStatuses(getLastSiteSyncStatuses());
+      }
+    };
+    window.addEventListener(PLUGIN_SITE_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(PLUGIN_SITE_STATUS_EVENT, onStatus);
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) return;
     const localSites = getPluginSites();
     const initialList = localSites.length > 0 ? localSites : [createEmptySite(1)];
     setSites(initialList);
     setEditingSiteIds(buildInitialEditingMap(initialList));
+    setSiteStatuses(getLastSiteSyncStatuses());
     setPendingWebhookDelete(null);
     setWebhookChangedNotice(null);
     setAppNameDraft(businessName || '');
@@ -237,6 +260,37 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
     setIsEditingAppName(false);
   };
 
+  const normalizeSitesDraft = (rawSites: PluginSiteConfig[]): PluginSiteConfig[] =>
+    rawSites.map((s, idx) => ({
+      id: s.id || `site-${idx + 1}`,
+      name: (s.name || '').trim(),
+      url: normalizeSiteUrl(s.url || ''),
+      key: (s.key || '').trim(),
+    }));
+
+  const handleTestSingleSite = async (site: PluginSiteConfig) => {
+    const normalized: PluginSiteConfig = {
+      ...site,
+      url: normalizeSiteUrl(site.url || ''),
+      key: (site.key || '').trim(),
+    };
+    if (!normalized.url || !normalized.key) return;
+    setTestingSiteIds((prev) => ({ ...prev, [site.id]: true }));
+    try {
+      const status = await pluginTestSite(normalized);
+      setSiteStatuses((prev) => ({ ...prev, [site.id]: status }));
+    } finally {
+      setTestingSiteIds((prev) => ({ ...prev, [site.id]: false }));
+    }
+  };
+
+  const handleSaveAndRefreshNow = async () => {
+    const cleanedSites = normalizeSitesDraft(sites);
+    savePluginSites(cleanedSites);
+    setSites(cleanedSites);
+    onSyncNow();
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
     try {
@@ -246,23 +300,37 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
       }
       setIsEditingAppName(false);
 
-      const cleanedSites = sites.map((s, idx) => ({
-        id: s.id || `site-${idx + 1}`,
-        name: (s.name || '').trim(),
-        url: (s.url || '').trim().replace(/\/+$/, ''),
-        key: (s.key || '').trim(),
-      }));
+      const cleanedSites = normalizeSitesDraft(sites);
 
       savePluginSites(cleanedSites);
       setSites(cleanedSites);
-      setEditingSiteIds(buildInitialEditingMap(cleanedSites));
 
-      setSaveSuccess(true);
+      const activeCleaned = cleanedSites.filter((s) => s.url && s.key);
+      const testResults = await Promise.all(activeCleaned.map((s) => pluginTestSite(s)));
+      const nextStatusMap: Record<string, SiteSyncStatus> = {};
+      testResults.forEach((st) => {
+        nextStatusMap[st.siteId] = st;
+      });
+      setSiteStatuses((prev) => ({ ...prev, ...nextStatusMap }));
+
+      const nextEditMap = buildInitialEditingMap(cleanedSites);
+      testResults.forEach((st) => {
+        if (!st.ok) {
+          nextEditMap[st.siteId] = true;
+        }
+      });
+      setEditingSiteIds(nextEditMap);
+
       onSyncNow();
-      setTimeout(() => {
-        setSaveSuccess(false);
-        onClose();
-      }, 900);
+
+      const anyFailed = testResults.some((st) => !st.ok);
+      if (!anyFailed) {
+        setSaveSuccess(true);
+        setTimeout(() => {
+          setSaveSuccess(false);
+          onClose();
+        }, 900);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -482,13 +550,20 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
               const isKeyVisible = !!visibleKeys[site.id];
               const displayName = (site.name || '').trim() || `ওয়েবসাইট #${index + 1}`;
               const isWebhookMain = activeWebhookSite?.id === site.id && !!site.url.trim();
+              const siteStatus = siteStatuses[site.id];
+              const isTesting = !!testingSiteIds[site.id];
+              const hasSyncError = Boolean(siteStatus && !siteStatus.ok);
 
               if (isConnected && !isEditing) {
                 return (
                   <div
                     key={site.id}
-                    className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 ${
-                      isWebhookMain
+                    className={`px-3 py-2.5 rounded-xl border space-y-1.5 ${
+                      hasSyncError
+                        ? isLight
+                          ? 'bg-rose-50 border-rose-300'
+                          : 'bg-rose-950/30 border-rose-500/50'
+                        : isWebhookMain
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300'
                           : 'bg-emerald-950/35 border-emerald-500/50'
@@ -497,56 +572,94 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
                         : 'bg-emerald-950/20 border-emerald-500/30'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className={`text-xs font-bold truncate ${isLight ? 'text-slate-900' : 'text-gray-100'}`}>
-                            {displayName}
-                          </span>
-                          {isWebhookMain && (
-                            <span
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
-                                isLight
-                                  ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                              }`}
-                            >
-                              <Radio className="w-2.5 h-2.5" />
-                              Webhook মূল ওয়েবসাইট
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            hasSyncError ? 'bg-rose-400' : 'bg-emerald-400'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`text-xs font-bold truncate ${isLight ? 'text-slate-900' : 'text-gray-100'}`}>
+                              {displayName}
                             </span>
-                          )}
+                            {isWebhookMain && (
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
+                                  isLight
+                                    ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                }`}
+                              >
+                                <Radio className="w-2.5 h-2.5" />
+                                Webhook মূল ওয়েবসাইট
+                              </span>
+                            )}
+                            {siteStatus && siteStatus.ok && (
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
+                                  isLight
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                }`}
+                              >
+                                {siteStatus.orderCount} টি অর্ডার
+                              </span>
+                            )}
+                          </div>
+                          <div className={`text-[10px] font-mono truncate ${isLight ? 'text-slate-500' : 'text-emerald-300/80'}`}>
+                            {site.url}
+                          </div>
                         </div>
-                        <div className={`text-[10px] font-mono truncate ${isLight ? 'text-slate-500' : 'text-emerald-300/80'}`}>
-                          {site.url}
-                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleTestSingleSite(site)}
+                          disabled={isTesting}
+                          className="p-1 rounded-lg text-gray-300 hover:text-sky-300 hover:bg-sky-500/15 transition-colors cursor-pointer disabled:opacity-50"
+                          title="সংযোগ ও অর্ডার চেক করুন"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEditSite(site.id)}
+                          className="p-1 rounded-lg text-gray-300 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors cursor-pointer"
+                          title="এডিট করুন"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSite(site.id)}
+                          className="p-1 rounded-lg text-gray-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                          title={
+                            isWebhookMain
+                              ? 'মূল Webhook ওয়েবসাইট ডিলিট করুন (সতর্কতা সহ)'
+                              : sites.length > 1
+                              ? 'ওয়েবসাইট মুছুন'
+                              : 'তথ্য খালি করুন'
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleEditSite(site.id)}
-                        className="p-1 rounded-lg text-gray-300 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors cursor-pointer"
-                        title="এডিট করুন"
+                    {hasSyncError && (
+                      <div
+                        className={`text-[11px] font-medium px-2 py-1 rounded-lg border ${
+                          isLight
+                            ? 'bg-rose-100/80 border-rose-300 text-rose-800'
+                            : 'bg-rose-950/60 border-rose-500/35 text-rose-300'
+                        }`}
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveSite(site.id)}
-                        className="p-1 rounded-lg text-gray-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                        title={
-                          isWebhookMain
-                            ? 'মূল Webhook ওয়েবসাইট ডিলিট করুন (সতর্কতা সহ)'
-                            : sites.length > 1
-                            ? 'ওয়েবসাইট মুছুন'
-                            : 'তথ্য খালি করুন'
-                        }
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                        সংযোগ ত্রুটি: {siteStatus.error}
+                      </div>
+                    )}
                   </div>
                 );
               }
@@ -554,12 +667,13 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
               return (
                 <div
                   key={site.id}
-                  onBlur={(e) => {
-                    if (isConnected && !e.currentTarget.contains(e.relatedTarget as Node)) {
-                      handleCollapseSite(site.id);
-                    }
-                  }}
-                  className="space-y-3 p-3.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 relative"
+                  className={`space-y-3 p-3.5 rounded-xl border relative ${
+                    hasSyncError
+                      ? isLight
+                        ? 'bg-rose-50/70 border-rose-300'
+                        : 'bg-rose-950/25 border-rose-500/40'
+                      : 'bg-emerald-950/20 border-emerald-500/30'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">
@@ -578,15 +692,31 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
                           Webhook মূল ওয়েবসাইট
                         </span>
                       )}
-                      {isConnected && (
+                      {isConnected && siteStatus?.ok && (
                         <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-semibold">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          সংযুক্ত
+                          সংযুক্ত ({siteStatus.orderCount} টি অর্ডার)
                         </span>
                       )}
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {isConnected && (
+                        <button
+                          type="button"
+                          onClick={() => handleTestSingleSite(site)}
+                          disabled={isTesting}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center gap-1 disabled:opacity-50 ${
+                            isLight
+                              ? 'bg-white border-slate-300 text-sky-700 hover:bg-sky-50'
+                              : 'bg-[#0f121a] border-[#29334a] text-sky-300 hover:bg-sky-500/15'
+                          }`}
+                          title="ওয়েবসাইট সংযোগ ও অর্ডার পরীক্ষা করুন"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isTesting ? 'animate-spin' : ''}`} />
+                          <span>{isTesting ? 'চেক হচ্ছে...' : 'টেস্ট'}</span>
+                        </button>
+                      )}
                       {isConnected && (
                         <button
                           type="button"
@@ -613,6 +743,18 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {hasSyncError && (
+                    <div
+                      className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg border ${
+                        isLight
+                          ? 'bg-rose-100 border-rose-300 text-rose-800'
+                          : 'bg-rose-950/60 border-rose-500/40 text-rose-300'
+                      }`}
+                    >
+                      সংযোগ ত্রুটি: {siteStatus.error}
+                    </div>
+                  )}
 
                   <div>
                     <label className="text-[11px] text-gray-400 block mb-1">
@@ -729,7 +871,7 @@ export const SheetSettingsModal: React.FC<SheetSettingsModalProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={onSyncNow}
+                onClick={handleSaveAndRefreshNow}
                 disabled={isSyncing || isSaving}
                 className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#1b202e] hover:bg-[#252c3f] border border-[#29334a] text-gray-300 font-medium transition-all cursor-pointer disabled:opacity-50"
               >

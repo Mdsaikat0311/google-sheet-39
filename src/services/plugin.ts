@@ -25,8 +25,50 @@ export interface PluginSiteConfig {
 
 const SITES_STORAGE_KEY = 'aibd_plugin_sites';
 export const PLUGIN_SITES_CHANGED_EVENT = 'aibd-plugin-sites-changed';
+export const PLUGIN_SITE_STATUS_EVENT = 'aibd-plugin-site-status';
 
-const normalizeSiteUrl = (url: string): string => String(url || '').trim().replace(/\/+$/, '');
+export interface SiteSyncStatus {
+  siteId: string;
+  name: string;
+  url: string;
+  ok: boolean;
+  orderCount: number;
+  error?: string;
+  checkedAt: number;
+}
+
+export const normalizeSiteUrl = (url: string): string => {
+  let clean = String(url || '').trim();
+  if (!clean) return '';
+  clean = clean.replace(/\s+/g, '');
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `https://${clean.replace(/^\/+/, '')}`;
+  }
+  // Strip accidentally pasted WordPress admin / REST paths
+  clean = clean.replace(/\/(wp-json|wp-admin|wp-login\.php)(\/.*)?$/i, '');
+  clean = clean.replace(/\/?\?rest_route=.*$/i, '');
+  clean = clean.replace(/\/+$/, '');
+  return clean;
+};
+
+const ensureUniqueSiteIds = (sites: PluginSiteConfig[]): PluginSiteConfig[] => {
+  const seen = new Set<string>();
+  return (sites || []).map((s, idx) => {
+    let id = String(s?.id || `site-${idx + 1}`).trim() || `site-${idx + 1}`;
+    if (seen.has(id)) {
+      let n = idx + 1;
+      while (seen.has(`site-${n}`)) n++;
+      id = `site-${n}`;
+    }
+    seen.add(id);
+    return {
+      id,
+      name: String(s?.name || '').trim(),
+      url: normalizeSiteUrl(s?.url || ''),
+      key: String(s?.key || '').trim(),
+    };
+  });
+};
 
 export const getPluginUrl = (): string => {
   if (typeof window !== 'undefined') {
@@ -51,12 +93,7 @@ export const getPluginSites = (): PluginSiteConfig[] => {
       try {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((s: any, idx: number) => ({
-            id: String(s?.id || `site-${idx + 1}`),
-            name: String(s?.name || '').trim(),
-            url: normalizeSiteUrl(s?.url || ''),
-            key: String(s?.key || '').trim(),
-          }));
+          return ensureUniqueSiteIds(parsed);
         }
       } catch {}
     }
@@ -76,12 +113,12 @@ export const getActivePluginSites = (): PluginSiteConfig[] => {
 export const isPluginMode = (): boolean => getActivePluginSites().length > 0;
 
 export const savePluginSites = (sites: PluginSiteConfig[]) => {
-  const normalized: PluginSiteConfig[] = (sites || []).map((s, idx) => ({
-    id: String(s.id || `site-${idx + 1}`),
-    name: String(s.name || '').trim(),
-    url: normalizeSiteUrl(s.url || ''),
-    key: String(s.key || '').trim(),
-  }));
+  const normalized = ensureUniqueSiteIds(sites || []);
+
+  // Reset per-site caches whenever site configuration changes so new/edited sites always fetch fresh
+  siteTokens.clear();
+  siteOrdersCache.clear();
+  orderCache.clear();
 
   const firstActive = normalized.find((s) => s.url && s.key) || normalized[0] || { url: '', key: '' };
 
@@ -162,9 +199,95 @@ export const normalizePhoneKey = (phone?: string | null): string => {
   return digits.length > 10 ? digits.slice(-10) : digits;
 };
 
-/** Last known "change token" + orders per site, so polling only re-downloads when something changed. */
+/** Last known "change token" + orders per site, keyed by id + url + key so edits never hit stale caches. */
 const siteTokens = new Map<string, string>();
 const siteOrdersCache = new Map<string, Order[]>();
+const siteSyncStatusMap = new Map<string, SiteSyncStatus>();
+
+const getSiteCacheKey = (site: PluginSiteConfig): string =>
+  `${site.id}::${normalizeSiteUrl(site.url)}::${String(site.key || '').trim()}`;
+
+export const getLastSiteSyncStatuses = (): Record<string, SiteSyncStatus> => {
+  const out: Record<string, SiteSyncStatus> = {};
+  siteSyncStatusMap.forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+};
+
+const emitSiteSyncStatuses = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(PLUGIN_SITE_STATUS_EVENT, { detail: getLastSiteSyncStatuses() })
+    );
+  }
+};
+
+const executePluginHttp = async (
+  baseUrl: string,
+  path: string,
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  apiKey: string,
+  body: any,
+  useProxy: boolean,
+  useRestRoute: boolean
+): Promise<{ ok: boolean; status: number; rawText: string; data: any }> => {
+  let res: Response;
+  if (useProxy) {
+    res = await fetch('/api/plugin-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl,
+        path,
+        apiKey,
+        method,
+        useRestRoute,
+        ...(method !== 'GET' && body !== undefined ? { body } : {}),
+      }),
+      cache: 'no-store',
+    });
+  } else {
+    let rawUrl: string;
+    if (useRestRoute) {
+      const qIdx = path.indexOf('?');
+      const routePart = qIdx >= 0 ? path.slice(0, qIdx) : path;
+      const queryPart = qIdx >= 0 ? path.slice(qIdx + 1) : '';
+      rawUrl = `${baseUrl}/?rest_route=${encodeURIComponent(`/aibd/v1/${routePart}`)}${
+        queryPart ? `&${queryPart}` : ''
+      }`;
+    } else {
+      rawUrl = `${baseUrl}/wp-json/aibd/v1/${path}`;
+    }
+    const url =
+      method === 'GET'
+        ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`
+        : rawUrl;
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-AIBD-Key': apiKey,
+    };
+    if (method !== 'GET' && body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    res = await fetch(url, {
+      method,
+      headers,
+      body: method !== 'GET' && body !== undefined ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+  }
+
+  let rawText = '';
+  let data: any = null;
+  try {
+    rawText = await res.text();
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    /* non-JSON response */
+  }
+  return { ok: res.ok, status: res.status, rawText, data };
+};
 
 const pluginFetch = async (
   path: string,
@@ -180,34 +303,86 @@ const pluginFetch = async (
     lastPluginError = msg;
     throw new Error(msg);
   }
-  const rawUrl = `${baseUrl}/wp-json/aibd/v1/${path}`;
-  const url =
-    method === 'GET'
-      ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`
-      : rawUrl;
-  const res = await fetch(url, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'X-AIBD-Key': apiKey },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
-  });
-  if (method !== 'GET') siteTokens.delete(site.id); // a write happened -> next poll must re-read
-  let rawText = '';
-  let data: any = null;
-  try {
-    rawText = await res.text();
-    data = rawText ? JSON.parse(rawText) : null;
-  } catch {
-    /* non-JSON response */
+
+  if (method !== 'GET') siteTokens.delete(getSiteCacheKey(site)); // a write happened -> next poll must re-read
+
+  const isMixedContent =
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    baseUrl.toLowerCase().startsWith('http://');
+
+  let attempt: { ok: boolean; status: number; rawText: string; data: any } | null = null;
+  let transportErr: any = null;
+
+  // 1. Try direct browser fetch first (unless http:// on https:// page)
+  if (!isMixedContent) {
+    try {
+      const directRes = await executePluginHttp(baseUrl, path, method, apiKey, body, false, false);
+      const isHtml200 = directRes.ok && directRes.rawText.trim() !== '' && directRes.data === null;
+      if (!isHtml200 && directRes.status !== 403 && directRes.status !== 404) {
+        attempt = directRes;
+      } else {
+        attempt = directRes;
+      }
+    } catch (err) {
+      // Network/CORS/preflight error -> fall through to server proxy
+      transportErr = err;
+    }
   }
-  if (!res.ok) {
-    const msg =
-      (data && (data.message || data.error)) ||
-      (rawText ? rawText.replace(/<[^>]+>/g, ' ').trim().slice(0, 140) : '') ||
-      `HTTP ${res.status}`;
+
+  // 2. Fallback to Express /api/plugin-proxy on CORS/network failure, mixed-content, 403, 404, or non-JSON HTML
+  const needsProxyRetry =
+    !attempt ||
+    (attempt.ok && attempt.rawText.trim() !== '' && attempt.data === null) ||
+    attempt.status === 403 ||
+    attempt.status === 404;
+
+  if (needsProxyRetry) {
+    try {
+      const proxyRes = await executePluginHttp(baseUrl, path, method, apiKey, body, true, false);
+      if (proxyRes.ok && proxyRes.data !== null) {
+        attempt = proxyRes;
+      } else if (proxyRes.status === 404 || (proxyRes.ok && proxyRes.data === null)) {
+        // 3. Fallback for WordPress Plain Permalinks (?rest_route=/aibd/v1/...)
+        const restRouteRes = await executePluginHttp(baseUrl, path, method, apiKey, body, true, true);
+        attempt = restRouteRes.ok && restRouteRes.data !== null ? restRouteRes : proxyRes;
+      } else if (!attempt || transportErr) {
+        attempt = proxyRes;
+      }
+    } catch (proxyErr) {
+      if (!attempt) {
+        const msg =
+          transportErr?.message ||
+          (proxyErr as any)?.message ||
+          'ওয়েবসাইটে সংযোগ করা যায়নি (URL বা সার্ভার চেক করুন)';
+        lastPluginError = msg;
+        throw new Error(msg);
+      }
+    }
+  }
+
+  if (!attempt) {
+    const msg = transportErr?.message || 'ওয়েবসাইট থেকে উত্তর পাওয়া যায়নি';
     lastPluginError = msg;
     throw new Error(msg);
   }
+
+  const { ok, status, rawText, data } = attempt;
+  if (!ok) {
+    const msg =
+      (data && (data.message || data.error)) ||
+      (rawText ? rawText.replace(/<[^>]+>/g, ' ').trim().slice(0, 140) : '') ||
+      `HTTP ${status}`;
+    lastPluginError = msg;
+    throw new Error(msg);
+  }
+
+  if (rawText.trim() !== '' && data === null) {
+    const msg = 'প্লাগইন থেকে সঠিক JSON ডাটা আসেনি (URL বা প্লাগইন সক্রিয় আছে কিনা দেখুন)';
+    lastPluginError = msg;
+    throw new Error(msg);
+  }
+
   if (
     data &&
     typeof data === 'object' &&
@@ -447,47 +622,138 @@ const fetchAllSiteOrders = async (site: PluginSiteConfig): Promise<{ orders: Ord
   return { orders: all.map((raw) => normalizePluginOrder(raw, undefined, site)), token };
 };
 
-export const pluginGetOrders = async (): Promise<{ orders: Order[]; tabName: string }> => {
+export const pluginTestSite = async (site: PluginSiteConfig): Promise<SiteSyncStatus> => {
+  const normalizedSite: PluginSiteConfig = {
+    id: site.id || 'site-test',
+    name: (site.name || '').trim(),
+    url: normalizeSiteUrl(site.url || ''),
+    key: String(site.key || '').trim(),
+  };
+  const checkedAt = Date.now();
+  try {
+    const r = await fetchAllSiteOrders(normalizedSite);
+    const cacheKey = getSiteCacheKey(normalizedSite);
+    siteOrdersCache.set(cacheKey, r.orders);
+    if (r.token) siteTokens.set(cacheKey, r.token);
+    const status: SiteSyncStatus = {
+      siteId: normalizedSite.id,
+      name: normalizedSite.name || normalizedSite.url,
+      url: normalizedSite.url,
+      ok: true,
+      orderCount: r.orders.length,
+      checkedAt,
+    };
+    siteSyncStatusMap.set(normalizedSite.id, status);
+    emitSiteSyncStatuses();
+    return status;
+  } catch (err: any) {
+    const status: SiteSyncStatus = {
+      siteId: normalizedSite.id,
+      name: normalizedSite.name || normalizedSite.url,
+      url: normalizedSite.url,
+      ok: false,
+      orderCount: 0,
+      error: err?.message || 'সংযোগ ব্যর্থ হয়েছে',
+      checkedAt,
+    };
+    siteSyncStatusMap.set(normalizedSite.id, status);
+    emitSiteSyncStatuses();
+    return status;
+  }
+};
+
+export const pluginGetOrders = async (
+  forceRefresh = false
+): Promise<{
+  orders: Order[];
+  tabName: string;
+  siteStatuses: SiteSyncStatus[];
+  siteErrors: Array<{ siteId: string; name: string; url: string; error: string }>;
+}> => {
   const sites = getActivePluginSites();
-  if (sites.length === 0) return { orders: [], tabName: 'WooCommerce' };
+  if (sites.length === 0) {
+    siteSyncStatusMap.clear();
+    emitSiteSyncStatuses();
+    return { orders: [], tabName: 'WooCommerce', siteStatuses: [], siteErrors: [] };
+  }
 
   const results = await Promise.allSettled(
     sites.map(async (site) => {
-      // cheap change check first: only download the orders again if the website data changed
+      const cacheKey = getSiteCacheKey(site);
       let token = '';
-      try {
-        const p = await pluginFetch('ping', 'GET', undefined, site);
-        token = String(p?.token || '');
-      } catch {
-        /* older plugin without ping -> always download */
+      if (!forceRefresh) {
+        try {
+          const p = await pluginFetch('ping', 'GET', undefined, site);
+          token = String(p?.token || '');
+        } catch {
+          /* older plugin without ping -> always download */
+        }
+        const cached = siteOrdersCache.get(cacheKey);
+        if (token && cached && siteTokens.get(cacheKey) === token) {
+          return cached;
+        }
       }
-      const cached = siteOrdersCache.get(site.id);
-      if (token && cached && siteTokens.get(site.id) === token) return cached;
 
       const r = await fetchAllSiteOrders(site);
-      siteOrdersCache.set(site.id, r.orders);
-      if (r.token || token) siteTokens.set(site.id, r.token || token);
+      siteOrdersCache.set(cacheKey, r.orders);
+      if (r.token || token) siteTokens.set(cacheKey, r.token || token);
       return r.orders;
     })
   );
 
   const mergedOrders: Order[] = [];
+  const siteStatuses: SiteSyncStatus[] = [];
+  const siteErrors: Array<{ siteId: string; name: string; url: string; error: string }> = [];
   let firstErr: any = null;
-  results.forEach((r) => {
+  const now = Date.now();
+
+  results.forEach((r, idx) => {
+    const site = sites[idx];
+    const displayName = site.name?.trim() || site.url;
     if (r.status === 'fulfilled') {
       mergedOrders.push(...r.value);
-    } else if (!firstErr) {
-      firstErr = r.reason;
+      const st: SiteSyncStatus = {
+        siteId: site.id,
+        name: displayName,
+        url: site.url,
+        ok: true,
+        orderCount: r.value.length,
+        checkedAt: now,
+      };
+      siteStatuses.push(st);
+      siteSyncStatusMap.set(site.id, st);
+    } else {
+      const errMsg = r.reason?.message || String(r.reason || 'সংযোগ ব্যর্থ হয়েছে');
+      if (!firstErr) firstErr = r.reason;
+      const st: SiteSyncStatus = {
+        siteId: site.id,
+        name: displayName,
+        url: site.url,
+        ok: false,
+        orderCount: 0,
+        error: errMsg,
+        checkedAt: now,
+      };
+      siteStatuses.push(st);
+      siteSyncStatusMap.set(site.id, st);
+      siteErrors.push({ siteId: site.id, name: displayName, url: site.url, error: errMsg });
     }
   });
 
-  if (mergedOrders.length === 0 && firstErr) {
+  emitSiteSyncStatuses();
+
+  if (mergedOrders.length === 0 && firstErr && siteErrors.length === sites.length) {
     throw firstErr;
   }
 
   orderCache.clear();
   mergedOrders.forEach(remember);
-  return { orders: mergedOrders, tabName: sites.length > 1 ? `WooCommerce (${sites.length})` : 'WooCommerce' };
+  return {
+    orders: mergedOrders,
+    tabName: sites.length > 1 ? `WooCommerce (${sites.length})` : 'WooCommerce',
+    siteStatuses,
+    siteErrors,
+  };
 };
 
 const resolveWooId = (payload: any): { wooId: number; site: PluginSiteConfig; cached?: Order } => {

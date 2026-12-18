@@ -662,6 +662,124 @@ async function startServer() {
     }
   });
 
+  // WooCommerce Plugin Proxy (bypasses browser CORS/preflight/mixed-content & redirect issues for multi-site sync)
+  const isBlockedHostname = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h) return true;
+    if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) {
+      return true;
+    }
+    // Block IPv4 private/loopback/link-local ranges
+    const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a >= 224) return true;
+    }
+    // Block IPv6 loopback / unique-local / link-local
+    if (h === '::1' || h === '::' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) {
+      return true;
+    }
+    return false;
+  };
+
+  app.post('/api/plugin-proxy', async (req, res) => {
+    try {
+      const baseUrlRaw = String(req.body?.baseUrl || '').trim().replace(/\/+$/, '');
+      const pluginPathRaw = String(req.body?.path || '').trim().replace(/^\/+/, '');
+      const apiKey = String(req.body?.apiKey || '').trim();
+      const methodRaw = String(req.body?.method || 'GET').toUpperCase();
+      const useRestRoute = Boolean(req.body?.useRestRoute);
+      const bodyPayload = req.body?.body;
+
+      const allowedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+      const method = allowedMethods.has(methodRaw) ? methodRaw : 'GET';
+
+      if (!baseUrlRaw || !pluginPathRaw || !apiKey) {
+        return res.status(400).json({ success: false, message: 'Missing baseUrl, path, or apiKey' });
+      }
+
+      let parsedBase: URL;
+      try {
+        parsedBase = new URL(/^https?:\/\//i.test(baseUrlRaw) ? baseUrlRaw : `https://${baseUrlRaw}`);
+      } catch {
+        return res.status(400).json({ success: false, message: 'Invalid website URL' });
+      }
+
+      if ((parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') || isBlockedHostname(parsedBase.hostname)) {
+        return res.status(400).json({ success: false, message: 'Blocked or unsupported website URL' });
+      }
+
+      const cleanBase = parsedBase.toString().replace(/\/+$/, '');
+      let targetUrl: string;
+      if (useRestRoute) {
+        const qIdx = pluginPathRaw.indexOf('?');
+        const routePart = qIdx >= 0 ? pluginPathRaw.slice(0, qIdx) : pluginPathRaw;
+        const queryPart = qIdx >= 0 ? pluginPathRaw.slice(qIdx + 1) : '';
+        targetUrl = `${cleanBase}/?rest_route=${encodeURIComponent(`/aibd/v1/${routePart}`)}${queryPart ? `&${queryPart}` : ''}`;
+      } else {
+        targetUrl = `${cleanBase}/wp-json/aibd/v1/${pluginPathRaw}`;
+      }
+
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'X-AIBD-Key': apiKey,
+        'User-Agent': 'Mozilla/5.0 (compatible; MyBusinessDashboard/1.0)',
+      };
+      const serializedBody =
+        method !== 'GET' && bodyPayload !== undefined ? JSON.stringify(bodyPayload) : undefined;
+      if (serializedBody !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      // Follow redirects manually so POST/PUT/DELETE keep method, body & X-AIBD-Key across www/https redirects
+      let currentUrl = targetUrl;
+      let upstreamRes: Response | null = null;
+      for (let hop = 0; hop < 5; hop++) {
+        const u = new URL(currentUrl);
+        if ((u.protocol !== 'http:' && u.protocol !== 'https:') || isBlockedHostname(u.hostname)) {
+          return res.status(400).json({ success: false, message: 'Blocked redirect target' });
+        }
+        upstreamRes = await fetch(currentUrl, {
+          method,
+          headers,
+          body: serializedBody,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(20000),
+        });
+        if ([301, 302, 303, 307, 308].includes(upstreamRes.status)) {
+          const loc = upstreamRes.headers.get('location');
+          if (!loc) break;
+          currentUrl = new URL(loc, currentUrl).toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!upstreamRes) {
+        return res.status(502).json({ success: false, message: 'No response from website' });
+      }
+
+      const text = await upstreamRes.text();
+      const ct = upstreamRes.headers.get('content-type') || 'application/json; charset=utf-8';
+      res.status(upstreamRes.status);
+      if (ct.includes('application/json')) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      } else {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      }
+      return res.send(text);
+    } catch (err: any) {
+      return res.status(502).json({
+        success: false,
+        message: err?.name === 'TimeoutError' ? 'ওয়েবসাইট সাড়া দিতে দেরি করছে (Timeout)' : err?.message || 'ওয়েবসাইটে সংযোগ করা যায়নি',
+      });
+    }
+  });
+
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist'));
   if (isProd) {
     app.use(express.static(path.resolve(__dirname, 'dist')));
